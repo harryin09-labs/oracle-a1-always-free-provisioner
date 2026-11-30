@@ -1,10 +1,14 @@
-# Phase 2C CI — mock-based testing only (R1 + R3).
+# Phase 2D/2E CI — mock-based testing only (R1 + R3, now blocking).
 # - Hosted ubuntu-latest (x86_64), no self-hosted runner, no paid infrastructure.
 # - Mock suite does not import the `oci` package and makes no live cloud calls,
 #   so NO OCI credentials or secrets are referenced anywhere in this workflow.
 # - `permissions: contents: read` is the only grant (R1 least-privilege).
-# - Pinned, verified action versions (stable v6 patches as of 2026-11):
-#   actions/checkout@v6.0.3, actions/setup-python@v6.3.0.
+# - GitHub Actions pinned to immutable commit SHAs (verified 2026-11-30):
+#   actions/checkout     v6.0.3 -> df4cb1c069e1874edd31b4311f1884172cec0e10
+#   actions/setup-python v6.3.0 -> ece7cb06caefa5fff74198d8649806c4678c61a1
+# - ShellCheck pinned to the v0.10.0 static release binary (SHA-256 verified),
+#   replacing apt-get (which is mutable) with a content-addressed artifact.
+#   Static build: no system dependencies, runs in any PATH-less env.
 name: CI
 
 on:
@@ -29,8 +33,8 @@ jobs:
       matrix:
         python: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v6.0.3
-      - uses: actions/setup-python@v6.3.0
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
       # No `pip install oci` on purpose: the suite mocks the SDK (see SECURITY.md).
@@ -41,18 +45,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       # Hard gate: any syntax error fails CI.
       - name: Bash syntax validation
         run: |
           bash -n scripts/install_timer.sh
           bash -n scripts/harden_ssh.sh
-      - name: Install ShellCheck
-        run: sudo apt-get update -y && sudo apt-get install -y shellcheck
-      # Report-only: all warnings are printed; job stays green until a maintainer
-      # decides to block on them (existing script behavior is unchanged).
-      - name: ShellCheck static analysis (report warnings)
+      # Pinned, immutable ShellCheck: static v0.10.0 release binary with a
+      # verified SHA-256. Replaces `apt-get install shellcheck` (mutable).
+      - name: Install ShellCheck (pinned v0.10.0)
+        env:
+          SC_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+          SC_URL: https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz
         run: |
-          shellcheck --version
-          shellcheck scripts/install_timer.sh scripts/harden_ssh.sh \
-            || echo "SHELLCHECK: warnings reported above (non-blocking in Phase 2C)"
+          set -euo pipefail
+          curl -fsSL -o sc.tar.xz "$SC_URL"
+          echo "$SC_SHA256  sc.tar.xz" | sha256sum -c -
+          tar -xJf sc.tar.xz shellcheck-v0.10.0/shellcheck
+          mv shellcheck-v0.10.0/shellcheck ./shellcheck
+          ./shellcheck --version
+      # BLOCKING (Phase 2D/2E): any ShellCheck finding fails CI. Both scripts
+      # are known-clean at v0.10.0 (verified 2026-11-30, LF line endings).
+      - name: ShellCheck static analysis (blocking)
+        run: ./shellcheck scripts/install_timer.sh scripts/harden_ssh.sh
