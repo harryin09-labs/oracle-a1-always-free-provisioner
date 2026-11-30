@@ -1,4 +1,14 @@
+<div align="center">
+
 # Oracle A1 Always Free Provisioner
+
+**Cloud infrastructure · Approval-gated provisioning**
+
+[![Harpreet Singh Lab](https://img.shields.io/badge/Harpreet%20Singh%20Lab-0D1117?style=flat-square&logo=github&logoColor=white)](https://github.com/harryin09-labs) ![Focus](https://img.shields.io/badge/Focus-OCI-0969DA?style=flat-square)
+
+</div>
+
+---
 
 Automated, approval-gated Oracle Cloud Infrastructure (OCI) Ampere A1 Flex capacity acquisition.
 
