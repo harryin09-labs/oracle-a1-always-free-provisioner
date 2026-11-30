@@ -1,0 +1,58 @@
+# Phase 2C CI — mock-based testing only (R1 + R3).
+# - Hosted ubuntu-latest (x86_64), no self-hosted runner, no paid infrastructure.
+# - Mock suite does not import the `oci` package and makes no live cloud calls,
+#   so NO OCI credentials or secrets are referenced anywhere in this workflow.
+# - `permissions: contents: read` is the only grant (R1 least-privilege).
+# - Pinned, verified action versions (stable v6 patches as of 2026-11):
+#   actions/checkout@v6.0.3, actions/setup-python@v6.3.0.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v6.0.3
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: ${{ matrix.python }}
+      # No `pip install oci` on purpose: the suite mocks the SDK (see SECURITY.md).
+      - name: Run mock unit tests
+        run: python -m unittest discover -s tests -v
+
+  shell-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6.0.3
+      # Hard gate: any syntax error fails CI.
+      - name: Bash syntax validation
+        run: |
+          bash -n scripts/install_timer.sh
+          bash -n scripts/harden_ssh.sh
+      - name: Install ShellCheck
+        run: sudo apt-get update -y && sudo apt-get install -y shellcheck
+      # Report-only: all warnings are printed; job stays green until a maintainer
+      # decides to block on them (existing script behavior is unchanged).
+      - name: ShellCheck static analysis (report warnings)
+        run: |
+          shellcheck --version
+          shellcheck scripts/install_timer.sh scripts/harden_ssh.sh \
+            || echo "SHELLCHECK: warnings reported above (non-blocking in Phase 2C)"
