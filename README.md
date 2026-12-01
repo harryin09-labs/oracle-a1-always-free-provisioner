@@ -4,6 +4,8 @@
 
 **Cloud infrastructure · Approval-gated provisioning**
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/harryin09-labs/oracle-a1-always-free-provisioner/actions/workflows/ci.yml/badge.svg)](https://github.com/harryin09-labs/oracle-a1-always-free-provisioner/actions/workflows/ci.yml)
 [![Harpreet Singh Lab](https://img.shields.io/badge/Harpreet%20Singh%20Lab-0D1117?style=flat-square&logo=github&logoColor=white)](https://github.com/harryin09-labs) ![Focus](https://img.shields.io/badge/Focus-OCI-0969DA?style=flat-square)
 
 </div>
@@ -12,17 +14,19 @@
 
 Automated, approval-gated Oracle Cloud Infrastructure (OCI) Ampere A1 Flex capacity acquisition.
 
-**Target:** 2 OCPUs · 12 GB RAM · 100 GB boot volume.
+**Target:** 2 OCPUs · 12 GB RAM · 100 GB boot volume (A1 Flex, `VM.Standard.A1.Flex`).
 
 The project helps operators retry confirmed capacity shortages using a lightweight Linux watcher and an hourly systemd timer. Availability and zero billing are not guaranteed.
 
 ## Features
 
-- Dry-run by default; explicit authorization for real launch requests.
-- Instance-principal authentication on an OCI watcher.
-- Duplicate and pending-request guards, capacity retry handling and optional Telegram notifications.
+- Dry-run by default; explicit `--launch` approval required for real launch requests.
+- Instance-principal authentication on an OCI watcher (no long-lived keys on host).
+- Duplicate, pending-request and terminating-instance guards.
+- Confirmed-capacity retry handling; ambiguous responses fail closed.
+- Optional Telegram notifications on state transitions.
 - SSH hardening guidance for newly provisioned instances only.
-- Mock-based Python unit tests.
+- Mock-based Python unit tests (no `oci` dependency, no live cloud calls).
 
 ## Architecture
 
@@ -40,40 +44,132 @@ flowchart TD
  H -->|RUNNING| I[Verify SSH and notify]
 ```
 
-## Getting started
+## Installation
 
-1. Read [SKILL.md](SKILL.md) and verify current [Oracle Free Tier terms](https://www.oracle.com/cloud/free/).
-2. Choose the [existing E2 watcher guide](references/existing-e2.md) or [fresh account guide](references/fresh-account.md).
-3. Audit all compartments, availability domains, compute, storage, backups, billing and home-region eligibility. The runtime checks are not a complete tenancy audit.
-4. Prepare narrowly scoped instance-principal access, a compatible ARM64 image, networking and an SSH public key.
-5. Configure the watcher using [the example configuration](assets/config.example.json). Keep actual configuration and credentials outside Git.
-6. Install the OCI SDK in an isolated Python virtual environment and validate the launcher in dry-run mode. Follow the deployment guide for exact placement and timer setup.
-7. Only after explicit approval and independent cost checks, enable real launch mode according to SKILL.md. Never clear pending markers without reconciliation.
+There is no binary to install. The skill bundle is a directory; drop it where your agent (or shell) expects it.
 
-## Local testing (Linux)
+**Hermes Agent (native skill):**
+
+```bash
+# 1. Clone (or copy) the bundle into a skill directory.
+git clone https://github.com/harryin09-labs/oracle-a1-always-free-provisioner \
+  ~/.hermes/skills/oracle-a1-always-free-provisioner
+
+# 2. Confirm discovery (read-only; no OCI access):
+hermes skills list --source local | grep oracle-a1
+hermes skills inspect oracle-a1-always-free-provisioner
+```
+
+**ChatGPT / Codex (agent skills bundle):** the root `SKILL.md` + `agents/openai.yaml` is a standard Agent Skills bundle; upload the directory (or ZIP) via the ChatGPT Skills / Codex `skills` interface.
+
+**Standalone on a Linux watcher host:**
+
+```bash
+git clone https://github.com/harryin09-labs/oracle-a1-always-free-provisioner ~/a1-watcher
+python3 -m venv ~/a1-watcher-env
+~/a1-watcher-env/bin/pip install oci
+# Place launcher + config + SSH public key under /home/ubuntu (see SKILL.md step 5).
+~/a1-watcher-env/bin/python ~/a1-watcher/scripts/a1_launcher.py \
+  --config ~/a1-config.json            # dry-run by default
+sudo bash ~/a1-watcher/scripts/install_timer.sh \
+  /home/ubuntu/a1_launcher.py /home/ubuntu/a1-config.json
+```
+
+## Supported architecture
+
+| Component | Requirement |
+| --- | --- |
+| **Target OCI shape** | `VM.Standard.A1.Flex` (ARM64 / aarch64) — 2 OCPU, 12 GB, 100 GB boot |
+| **OCI image** | Currently-available ARM64 Ubuntu 24.04 non-minimal (verify current availability) |
+| **Watcher host** | Any Linux host with systemd, Python 3.11–3.13 and the `oci` SDK (existing E2 Micro or new A1) |
+| **Test runner** | CPython 3.11, 3.12, 3.13 (CI matrix, hosted x86_64 runners) |
+| **Mock test suite** | Platform-agnostic (OCI SDK fully mocked; runs on Linux, macOS, Windows) |
+| **Shell scripts** | bash 4+, `systemctl`, `sshd` — POSIX only |
+
+The **launcher logic itself is platform-agnostic Python**; the **watcher deployment target** is aarch64 Linux.
+
+## Safety warnings
+
+- **Dry-run is the default.** A real launch requires the explicit `--launch` flag *and* a recorded tenancy-wide audit (all compartments, volumes, backups, billing, home-region Free Tier eligibility).
+- **Never clear a pending marker** (`~/.oracle-a1-provisioner/pending.json`) without inspecting the OCI console/work requests. Ambiguous responses fail closed.
+- **Protect existing infrastructure** — never restart or modify a running E2 watcher, n8n, PostgreSQL, OmniRouter or Caddy deployment while auditing.
+- **Never commit tokens, private keys, live OCIDs or personal network information.** Telegram credentials live in a mode-600 env file, kept off the watcher host.
+- **OCI Free Tier terms, quotas, shape availability and pricing change** — re-verify against [oracle.com/cloud/free](https://www.oracle.com/cloud/free/) before each deployment.
+- **This is an independent community project, not an official Oracle product.**
+
+## AI agent usage example
+
+```text
+# Hermes (once the skill is installed):
+skill_view(name='oracle-a1-always-free-provisioner')
+# Hermes agent then follows SKILL.md: read-only audit → dry-run → launch approval.
+
+# Suggested agent instruction (see docs/AGENT-INTEGRATION.md):
+> Read SKILL.md and the relevant references. Start with a read-only tenancy
+> audit. Report account plan, home region, all compartments, availability
+> domains, usage, backups, billing, existing workloads and proposed resources.
+> Do not create resources, modify IAM, enable a timer in live mode, or change
+> existing services without explicit approval. Keep secrets local and redact
+> reports. Use dry-run and mock tests before requesting launch approval.
+```
+
+The Hermes platform gate (`platforms: [linux]` in `SKILL.md`) means the skill auto-appears on the Linux watcher host and is explicitly-loadable (but gated) on non-Linux agent hosts.
+
+## Local testing (Linux / any platform)
 
 ```bash
 python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install oci
+. .venv/bin/activate          # or use a plain Python 3.11+ install
+# No `pip install oci` needed — the suite mocks the SDK:
 python -m unittest discover -s tests -v
 ```
 
-Tests use mocked OCI interfaces; they do not establish live OCI compatibility, account eligibility or available capacity.
+Shell:
+
+```bash
+bash -n scripts/install_timer.sh scripts/harden_ssh.sh
+shellcheck scripts/install_timer.sh scripts/harden_ssh.sh
+```
+
+Tests use mocked OCI interfaces; they do **not** establish live OCI compatibility, account eligibility or available capacity.
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| SKILL.md | Agent workflow and mandatory safeguards |
-| agents/ | Agent metadata |
-| assets/ | Example configuration and icon |
-| scripts/ | Launcher, timer installation and SSH hardening |
-| references/ | Deployment and troubleshooting guides |
-| tests/ | Unit tests |
+| `SKILL.md` | Agent workflow, safeguards and YAML frontmatter (OpenAI + Hermes compatible) |
+| `agents/openai.yaml` | OpenAI / ChatGPT / Codex / Atlas skill manifest |
+| `assets/config.example.json` | Launcher config template (`REPLACE_*` placeholders) |
+| `assets/icon.svg` | Skill icon |
+| `scripts/` | `a1_launcher.py`, `install_timer.sh`, `harden_ssh.sh` |
+| `references/` | Deployment (`existing-e2.md` / `fresh-account.md`) and `troubleshooting.md` |
+| `tests/` | Mock-based unit tests (no live OCI, no `oci` package) |
+| `results/` | Sanitized verification evidence (keep unsanitized identifiers out of public copies) |
+| `docs/AGENT-INTEGRATION.md` | Per-agent compatibility notes and acceptance checklist |
+| `AGENTS.md` | Cross-agent development conventions and safety boundaries |
+| `CONTRIBUTING.md` | Contribution instructions |
 
-## Safety and limitations
+## Tested behavior vs live OCI availability
 
-Never commit tokens, private keys, live OCIDs or personal network information. Keep Telegram credentials in a restricted environment file. Do not modify existing production services. Capacity shortages cannot be bypassed. OCI pricing and eligibility must be checked before each deployment. This is an independent community project, not an official Oracle product.
+| Verified (evidence in this repo) | Not yet verified (live / environment-dependent) |
+| --- | --- |
+| Mock unit suite (18 tests, 1 POSIX-only skipped on Windows) | Live `oci` SDK method signatures for `launch_instance` on current SDK |
+| `bash -n` + ShellCheck v0.10.0 on the two shell scripts | OCI account eligibility, Free Tier home-region availability, current shape/region stock |
+| SKILL.md YAML frontmatter (OpenAI Agent Skills + Hermes loader) | Actual A1 host capacity in the user's tenancy at deploy time |
+| Hermes native discovery + frontmatter parse (read-only) | Live Telegram notification delivery end-to-end |
+| GitHub Actions CI (x86_64, CPython 3.11–3.13) on this branch | Behavior on the user's specific tenancy, compartments and quotas |
+| No live OCI requests from the test suite (no `oci` import, no secrets) | Zero-billing guarantee (depends on account plan + usage) |
 
-See [troubleshooting](references/troubleshooting.md) for recovery guidance. A stable release and license remain subject to review.
+Version 1.0.0 is prepared for publication after final CI verification. Live OCI provisioning has not been certified.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow, safety invariants, and testing requirements.
+
+## Troubleshooting
+
+See [references/troubleshooting.md](references/troubleshooting.md) for recovery guidance.
+
+## License
+
+Licensed under the [MIT License](LICENSE).

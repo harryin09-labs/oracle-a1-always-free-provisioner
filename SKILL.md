@@ -1,7 +1,24 @@
+---
+name: oracle-a1-always-free-provisioner
+description: Audit and safely provision an OCI Ampere A1 Flex (2 OCPU/12 GB/100 GB) on Always Free, dry-run by default. Use for Free Tier ARM64 instances, an OCI capacity watcher, or approval-gated OCI deployment.
+version: 1.0.0
+author: harryin09-labs
+license: MIT
+platforms: [linux]
+compatibility: Linux aarch64 watcher host (Ubuntu 24.04), Python 3.11+ with the oci SDK; mock test suite runs on any platform. Live OCI access only during explicit runs.
+metadata:
+  hermes:
+    tags: [oci, oracle, always-free, a1, ampere, arm64, provisioning, watcher, systemd, capacity]
+    related_skills: [hermes-agent, windows-oauth-loopback, cronjob-management]
+---
 
 # Oracle A1 Always Free Provisioner
 
 Provide a guided, auditable setup; do not assume direct cloud access. Scripts are bundled in `scripts/`, a configurable JSON template in `assets/`, detailed workflows in `references/`. Target **A1 Flex, 2 OCPU, 12 GB, 100 GB boot**. This is a deployment target, not a guarantee of zero billing or host availability.
+
+## When to Use
+
+Load this skill when the user wants to acquire an Oracle Cloud Infrastructure Ampere A1 Flex instance on the Always Free tier, run an OCI capacity watcher with hourly retries, or provision a Free Tier ARM64 (Ubuntu 24.04) instance in a tenancy that has already hit capacity limits. Also use it when the user references an existing OCI E2 watcher host and wants to add an A1 alongside it. Do **not** load this skill for E2-only, non-OCI, PAYG-first, or x86 provisioning tasks.
 
 ## Non-negotiable safeguards
 
