@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (v1.0.0 candidate — pending license + release approval)
+## v1.0.0 — release candidate
 
 - **SKILL.md metadata** — added YAML frontmatter (OpenAI Agent Skills spec +
   Hermes native loader compatible): `name`, `description`, `version`, `author`,
@@ -20,8 +20,7 @@
 - **Phase 2D exposure reconciliation** — obsolete `phase2c-ci-verification`
   branch audited; raw A1 public IP + host alias identified on two files of that
   branch; RAW evidence preserved outside the repository
-  (`oracle-a1-evidence-private/`); deletion command prepared (separate approval
-  pending). See `results/phase2d-exposure-reconciliation.md`.
+  (`oracle-a1-evidence-private/`); obsolete remote branch subsequently deleted; historical copies may persist. See `results/phase2d-exposure-reconciliation.md`.
 - **Phase 2C (already reviewed)** — GHA workflow with least-privilege
   permissions, mock test-suite expansion (18 tests), AGENTS.md,
   agent-integration guidance, sanitized Phase 2B evidence.
@@ -34,6 +33,4 @@
 - Publish original Oracle A1 provisioner skill and supporting scripts,
   references and tests.
 
-A stable version will be tagged only after security review, test verification
-and maintainer approval. Proposed license: MIT (pending separate approval —
-see release documentation).
+MIT License approved by the maintainer. Publication requires successful CI on the final source and verification of release assets.

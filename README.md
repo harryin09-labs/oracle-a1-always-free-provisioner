@@ -4,6 +4,7 @@
 
 **Cloud infrastructure · Approval-gated provisioning**
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/harryin09-labs/oracle-a1-always-free-provisioner/actions/workflows/ci.yml/badge.svg)](https://github.com/harryin09-labs/oracle-a1-always-free-provisioner/actions/workflows/ci.yml)
 [![Harpreet Singh Lab](https://img.shields.io/badge/Harpreet%20Singh%20Lab-0D1117?style=flat-square&logo=github&logoColor=white)](https://github.com/harryin09-labs) ![Focus](https://img.shields.io/badge/Focus-OCI-0969DA?style=flat-square)
 
@@ -159,7 +160,7 @@ Tests use mocked OCI interfaces; they do **not** establish live OCI compatibilit
 | GitHub Actions CI (x86_64, CPython 3.11–3.13) on this branch | Behavior on the user's specific tenancy, compartments and quotas |
 | No live OCI requests from the test suite (no `oci` import, no secrets) | Zero-billing guarantee (depends on account plan + usage) |
 
-A stable release and license remain subject to maintainer review.
+Version 1.0.0 is prepared for publication after final CI verification. Live OCI provisioning has not been certified.
 
 ## Contributing
 
@@ -171,4 +172,4 @@ See [references/troubleshooting.md](references/troubleshooting.md) for recovery 
 
 ## License
 
-Proposed: MIT (pending separate approval). No license is currently attached to the bundle.
+Licensed under the [MIT License](LICENSE).

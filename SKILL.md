@@ -1,9 +1,9 @@
 ---
 name: oracle-a1-always-free-provisioner
 description: Audit and safely provision an OCI Ampere A1 Flex (2 OCPU/12 GB/100 GB) on Always Free, dry-run by default. Use for Free Tier ARM64 instances, an OCI capacity watcher, or approval-gated OCI deployment.
-version: 0.9.0
+version: 1.0.0
 author: harryin09-labs
-license: Unlicensed (MIT proposed — pending approval)
+license: MIT
 platforms: [linux]
 compatibility: Linux aarch64 watcher host (Ubuntu 24.04), Python 3.11+ with the oci SDK; mock test suite runs on any platform. Live OCI access only during explicit runs.
 metadata:
