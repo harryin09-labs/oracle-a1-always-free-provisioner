@@ -21,19 +21,23 @@ class FakeOci:
             def __call__(self): return None
     class exceptions:
         class ServiceError(Exception):
-            def __init__(self, status=None, code=None, message=None):
+            def __init__(self, status=None, code=None, message=None, headers=None):
                 super().__init__(message or 'ServiceError')
                 self.status = status
                 self.code = code
                 self.message = message
+                self.headers = headers or {}
     def __init__(self, instances=(), boot_volumes=(), volumes=(),
-                 launch_result=None, launch_error=None):
+                 launch_result=None, launch_error=None, work_requests=(), work_error=None):
         self.instances = list(instances)
         self.boot_volumes = list(boot_volumes)
         self.volumes = list(volumes)
         self.launch_result = launch_result
         self.launch_error = launch_error
         self.launch_calls = []
+        self.work_requests_list = list(work_requests)
+        self.work_error = work_error
+        self.work_get_override = None
         outer = self
         class ComputeClient:
             def __init__(self, *args, **kwargs): pass
@@ -52,6 +56,14 @@ class FakeOci:
                 return types.SimpleNamespace(data=list(outer.boot_volumes))
             def list_volumes(self, **kwargs):
                 return types.SimpleNamespace(data=list(outer.volumes))
+        class WorkRequestClient:
+            def __init__(self, *args, **kwargs): pass
+            def list_work_requests(self, *, compartment_id):
+                if outer.work_error: raise outer.work_error
+                return types.SimpleNamespace(data=list(outer.work_requests_list))
+            def get_work_request(self, *, work_request_id):
+                return types.SimpleNamespace(data=outer.work_get_override or next(w for w in outer.work_requests_list if w.id == work_request_id))
+        self.work_requests = types.SimpleNamespace(WorkRequestClient=WorkRequestClient)
         class models:
             class LaunchInstanceDetails:
                 def __init__(self, **kw): self.__dict__.update(kw)
@@ -71,8 +83,17 @@ class FakeOci:
         return self
 
 
-def vol(size, state='AVAILABLE'):
-    return types.SimpleNamespace(size_in_gbs=size, lifecycle_state=state)
+def vol(size, state='AVAILABLE', vid=None):
+    return types.SimpleNamespace(size_in_gbs=size, lifecycle_state=state,
+                                 id=vid or f'volume-{size}')
+
+
+def wr(status, iid='test-work-1', operation='LaunchInstance', finished=None,
+       compartment='ocid1.compartment.oc1..testcomp', resources=()):
+    return types.SimpleNamespace(id=iid, operation_type=operation, status=status,
+                                 compartment_id=compartment, resources=list(resources),
+                                 time_finished=finished if finished is not None else
+                                 ('2026-01-01T01:00:00Z' if status == 'FAILED' else None))
 
 
 def inst(state, name='max-free-a1', shape='VM.Standard.A1.Flex', iid='ocid-1'):
@@ -162,15 +183,153 @@ class TestLauncher(unittest.TestCase):
         self.assertEqual(d.shape_config.memory_in_gbs, 12)
         self.assertEqual(d.source_details.boot_volume_size_in_gbs, 100)
 
-    def test_confirmed_capacity_error_clears_pending_marker(self):
+    def capacity_failure(self, headers=None):
+        return FakeOci.exceptions.ServiceError(status=500, code='InternalError',
+                                              message='Out of host capacity.', headers=headers)
+
+    def test_capacity_error_retains_pending_marker_and_blocks_retry(self):
         cfg = self.full_cfg(self.state)
-        err = FakeOci.exceptions.ServiceError(status=500, code='OutofHostCapacity',
-                                              message='Out of host capacity')
-        fake = FakeOci(launch_error=err)
-        res = launcher.execute(cfg, self.state, launch=True, oci_module=fake)
-        self.assertEqual(res, 'capacity')
-        self.assertFalse((self.state / 'pending.json').exists(),
-                         'confirmed capacity error must clear the pending marker (retryable)')
+        fake = FakeOci(launch_error=self.capacity_failure())
+        self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'hold')
+        marker = self.state / 'pending.json'
+        self.assertTrue(marker.exists())
+        fake.work_requests_list = [wr('ACCEPTED')]
+        self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'hold')
+        self.assertEqual(len(fake.launch_calls), 1)
+        self.assertTrue(marker.exists())
+
+    def test_external_pending_work_request_blocks_launch(self):
+        cfg = self.full_cfg(self.state)
+        for status in ('ACCEPTED', 'IN_PROGRESS', 'CANCELING', 'UNKNOWN_ENUM_VALUE'):
+            with self.subTest(status=status):
+                fake = FakeOci(work_requests=[wr(status)], launch_result=self.ok_launch_result())
+                self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'hold')
+                self.assertEqual(fake.launch_calls, [])
+                self.assertFalse((self.state / 'pending.json').exists())
+
+    def test_work_request_read_failure_blocks_launch(self):
+        fake = FakeOci(work_error=RuntimeError('no permissions'))
+        with self.assertRaises(RuntimeError):
+            launcher.execute(self.full_cfg(self.state), self.state, True, fake)
+        self.assertEqual(fake.launch_calls, [])
+
+    def test_exact_failed_request_clean_inventory_reconciles_without_launch(self):
+        cfg = self.full_cfg(self.state)
+        fake = FakeOci(launch_error=self.capacity_failure({'opc-work-request-id':'test-work-1'}))
+        self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'hold')
+        fake.work_requests_list = [wr('FAILED')]
+        self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'reconciled')
+        self.assertEqual(len(fake.launch_calls), 1)
+        self.assertFalse((self.state / 'pending.json').exists())
+        fake.launch_error = None
+        fake.launch_result = self.ok_launch_result()
+        self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'accepted')
+        self.assertEqual(len(fake.launch_calls), 2)
+
+    def test_missing_request_id_requires_explicit_reconciliation(self):
+        cfg = self.full_cfg(self.state)
+        fake = FakeOci(launch_error=self.capacity_failure())
+        launcher.execute(cfg, self.state, True, fake)
+        fake.work_requests_list = [wr('FAILED')]
+        self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'hold')
+        self.assertEqual(launcher.execute(cfg, self.state, False, fake,
+                                          reconcile_work_request_id='test-work-1'), 'reconciled')
+        self.assertEqual(len(fake.launch_calls), 1)
+
+    def test_dry_run_does_not_clear_exact_failed_pending(self):
+        cfg = self.full_cfg(self.state)
+        fake = FakeOci(launch_error=self.capacity_failure({'opc-work-request-id':'test-work-1'}))
+        launcher.execute(cfg, self.state, True, fake)
+        fake.work_requests_list = [wr('FAILED')]
+        self.assertEqual(launcher.execute(cfg, self.state, False, fake), 'hold')
+        self.assertTrue((self.state/'pending.json').exists())
+
+    def test_reconciliation_holds_for_incomplete_or_ambiguous_work_requests(self):
+        cfg = self.full_cfg(self.state)
+        fake = FakeOci(launch_error=self.capacity_failure({'opc-work-request-id':'test-work-1'}))
+        launcher.execute(cfg, self.state, True, fake)
+        for requests in ([], [wr('ACCEPTED')], [wr('SUCCEEDED')], [wr('CANCELED')],
+                         [wr('FAILED', finished='')], [wr('FAILED', resources=['unknown'])],
+                         [wr('FAILED', compartment='wrong')],
+                         [wr('FAILED'), wr('FAILED', iid='other')]):
+            with self.subTest(requests=requests):
+                fake.work_requests_list = requests
+                self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'hold')
+                self.assertTrue((self.state/'pending.json').exists())
+                self.assertEqual(len(fake.launch_calls), 1)
+
+    def test_reconciliation_holds_for_changed_inventory(self):
+        cfg = self.full_cfg(self.state)
+        fake = FakeOci(launch_error=self.capacity_failure({'opc-work-request-id':'test-work-1'}),
+                       boot_volumes=[vol(50, vid='watcher')])
+        launcher.execute(cfg, self.state, True, fake)
+        fake.work_requests_list = [wr('FAILED')]
+        fake.boot_volumes.append(vol(100, vid='orphan'))
+        self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'hold')
+        self.assertTrue((self.state/'pending.json').exists())
+        fake.boot_volumes.pop()
+        fake.instances = [inst('RUNNING', name='unrelated', shape='VM.Standard.E2.1.Micro')]
+        self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'hold')
+        self.assertEqual(len(fake.launch_calls), 1)
+
+    def test_reconciliation_rejects_historical_or_mismatched_request(self):
+        cfg = self.full_cfg(self.state)
+        fake = FakeOci(launch_error=self.capacity_failure(),
+                       work_requests=[wr('FAILED', iid='historical')])
+        launcher.execute(cfg, self.state, True, fake)
+        self.assertEqual(launcher.execute(cfg, self.state, False, fake,
+                                          reconcile_work_request_id='historical'), 'hold')
+        self.assertEqual(launcher.execute(cfg, self.state, False, fake,
+                                          reconcile_work_request_id='unknown'), 'hold')
+        self.assertEqual(len(fake.launch_calls), 1)
+
+    def test_list_get_status_mismatch_holds(self):
+        cfg = self.full_cfg(self.state)
+        fake = FakeOci(launch_error=self.capacity_failure({'opc-work-request-id':'test-work-1'}))
+        launcher.execute(cfg, self.state, True, fake)
+        fake.work_requests_list = [wr('SUCCEEDED')]
+        fake.work_get_override = wr('FAILED')
+        self.assertEqual(launcher.execute(cfg, self.state, True, fake), 'hold')
+        self.assertEqual(len(fake.launch_calls), 1)
+
+    def test_pending_work_api_read_failure_retains_marker(self):
+        cfg = self.full_cfg(self.state)
+        fake = FakeOci(launch_error=self.capacity_failure())
+        launcher.execute(cfg, self.state, True, fake)
+        fake.work_error = RuntimeError('temporary API outage')
+        with self.assertRaises(RuntimeError):
+            launcher.execute(cfg, self.state, True, fake)
+        self.assertTrue((self.state/'pending.json').exists())
+        self.assertEqual(len(fake.launch_calls), 1)
+
+    def test_receipt_cannot_be_overridden_by_operator(self):
+        cfg = self.full_cfg(self.state)
+        fake = FakeOci(launch_error=self.capacity_failure({'Opc-Work-Request-Id':'test-work-1'}))
+        launcher.execute(cfg, self.state, True, fake)
+        fake.work_requests_list = [wr('FAILED', iid='other')]
+        self.assertEqual(launcher.execute(cfg, self.state, False, fake,
+                                          reconcile_work_request_id='other'), 'hold')
+        self.assertEqual(len(fake.launch_calls), 1)
+
+    def test_terminating_volume_counts_toward_storage(self):
+        cfg = self.full_cfg(self.state)
+        fake = FakeOci(boot_volumes=[vol(110, 'TERMINATING')])
+        with self.assertRaises(RuntimeError):
+            launcher.execute(cfg, self.state, True, fake)
+        self.assertEqual(fake.launch_calls, [])
+
+    def test_explicit_reconcile_cannot_launch(self):
+        with self.assertRaises(ValueError):
+            launcher.execute(self.full_cfg(self.state), self.state, True, FakeOci(),
+                             reconcile_work_request_id='test-work-1')
+
+    def test_running_target_preserves_pending_evidence(self):
+        marker = self.state/'pending.json'
+        marker.write_text('{}')
+        fake = FakeOci(instances=[inst('RUNNING')])
+        self.assertEqual(launcher.execute(self.cfg, self.state, False, fake), 'existing')
+        self.assertTrue(marker.exists())
+        self.assertTrue((self.state/'success.txt').exists())
 
     def test_ambiguous_api_failure_retains_pending_marker(self):
         cfg = self.full_cfg(self.state)
@@ -206,12 +365,13 @@ class TestLauncher(unittest.TestCase):
         res = launcher.execute(cfg, self.state, launch=True, oci_module=fake)
         self.assertEqual(res, 'accepted')
 
-    def test_terminating_instances_are_ignored_as_duplicates(self):
+    def test_terminating_instances_block_new_launch(self):
         cfg = self.full_cfg(self.state)
-        # A TERMINATING A1 is in IGNORED set -> must not block a fresh launch
+        # A TERMINATING A1 remains a resource until OCI confirms termination.
         fake = FakeOci(instances=[inst('TERMINATING')], launch_result=self.ok_launch_result())
         res = launcher.execute(cfg, self.state, launch=True, oci_module=fake)
-        self.assertEqual(res, 'accepted')
+        self.assertEqual(res, 'existing')
+        self.assertEqual(fake.launch_calls, [])
 
     def test_existing_running_target_writes_success_marker(self):
         cfg = self.full_cfg(self.state)
