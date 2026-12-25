@@ -16,14 +16,14 @@ Automated, approval-gated Oracle Cloud Infrastructure (OCI) Ampere A1 Flex capac
 
 **Target:** 2 OCPUs · 12 GB RAM · 100 GB boot volume (A1 Flex, `VM.Standard.A1.Flex`).
 
-The project helps operators retry confirmed capacity shortages using a lightweight Linux watcher and an hourly systemd timer. Availability and zero billing are not guaranteed.
+The project helps operators retry capacity shortages only after backend work-request reconciliation, using a lightweight Linux watcher and an hourly systemd timer. Availability and zero billing are not guaranteed.
 
 ## Features
 
 - Dry-run by default; explicit `--launch` approval required for real launch requests.
 - Instance-principal authentication on an OCI watcher (no long-lived keys on host).
 - Duplicate, pending-request and terminating-instance guards.
-- Confirmed-capacity retry handling; ambiguous responses fail closed.
+- Capacity errors retain pending markers; terminal work-request failure and unchanged inventory are required before a later retry.
 - Optional Telegram notifications on state transitions.
 - SSH hardening guidance for newly provisioned instances only.
 - Mock-based Python unit tests (no `oci` dependency, no live cloud calls).
@@ -37,9 +37,11 @@ flowchart TD
  C --> D{Explicit launch approval?}
  D -->|No| C
  D -->|Yes| E[OCI launch request]
- E -->|Confirmed capacity shortage| F[Hourly retry]
- F --> E
- E -->|Ambiguous response| G[Hold and reconcile]
+ E -->|Capacity shortage| G[Hold and reconcile]
+ G -->|Correlated FAILED request and unchanged inventory| F[Eligible for next approved timer run]
+ F --> D
+ E -->|Ambiguous response| G
+ G -->|Unresolved or unmatched| J[Stop and inspect OCI]
  E -->|Accepted| H[Check instance state]
  H -->|RUNNING| I[Verify SSH and notify]
 ```
@@ -91,7 +93,7 @@ The **launcher logic itself is platform-agnostic Python**; the **watcher deploym
 ## Safety warnings
 
 - **Dry-run is the default.** A real launch requires the explicit `--launch` flag *and* a recorded tenancy-wide audit (all compartments, volumes, backups, billing, home-region Free Tier eligibility).
-- **Never clear a pending marker** (`~/.oracle-a1-provisioner/pending.json`) without inspecting the OCI console/work requests. Ambiguous responses fail closed.
+- **Never clear a pending marker** (`~/.oracle-a1-provisioner/pending.json`) merely because the API returned a capacity error or no VM is visible. Check [the reconciliation procedure](references/troubleshooting.md). Missing, active, conflicting or uncorrelated work requests fail closed. Do not run another provisioning client concurrently.
 - **Protect existing infrastructure** — never restart or modify a running E2 watcher, n8n, PostgreSQL, OmniRouter or Caddy deployment while auditing.
 - **Never commit tokens, private keys, live OCIDs or personal network information.** Telegram credentials live in a mode-600 env file, kept off the watcher host.
 - **OCI Free Tier terms, quotas, shape availability and pricing change** — re-verify against [oracle.com/cloud/free](https://www.oracle.com/cloud/free/) before each deployment.
@@ -153,14 +155,14 @@ Tests use mocked OCI interfaces; they do **not** establish live OCI compatibilit
 
 | Verified (evidence in this repo) | Not yet verified (live / environment-dependent) |
 | --- | --- |
-| Mock unit suite (18 tests, 1 POSIX-only skipped on Windows) | Live `oci` SDK method signatures for `launch_instance` on current SDK |
+| Mock unit suite (32 tests, POSIX permission check skipped on non-POSIX) | Live SDK integration, including WorkRequestClient visibility and IAM |
 | `bash -n` + ShellCheck v0.10.0 on the two shell scripts | OCI account eligibility, Free Tier home-region availability, current shape/region stock |
 | SKILL.md YAML frontmatter (OpenAI Agent Skills + Hermes loader) | Actual A1 host capacity in the user's tenancy at deploy time |
 | Hermes native discovery + frontmatter parse (read-only) | Live Telegram notification delivery end-to-end |
-| GitHub Actions CI (x86_64, CPython 3.11–3.13) on this branch | Behavior on the user's specific tenancy, compartments and quotas |
+| Existing mock-only GitHub Actions CI configuration (x86_64, CPython 3.11–3.13) | Behavior on the user's specific tenancy, compartments and quotas |
 | No live OCI requests from the test suite (no `oci` import, no secrets) | Zero-billing guarantee (depends on account plan + usage) |
 
-Version 1.0.0 is prepared for publication after final CI verification. Live OCI provisioning has not been certified.
+The v1.0.0 tag is preserved. The work-request safety hardening is proposed for review; live OCI provisioning and reconciliation have not been certified.
 
 ## Contributing
 
